@@ -25,6 +25,7 @@ import { seedDemo } from "./contacts/demo";
 // Screens register their routes on import.
 import "./contacts/views/list";
 import "./contacts/views/person";
+import "./contacts/views/organizations";
 import "./contacts/views/merge";
 import "./contacts/views/import";
 import "./contacts/views/other";

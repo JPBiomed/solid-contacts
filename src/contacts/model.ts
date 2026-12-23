@@ -8,8 +8,9 @@
  * and its kind (home, work, mobile…). That is how vCard in RDF and SolidOS
  * Contacts write them, so another Solid app can read these people, and it is
  * what lets one email be "work" and another "home". The person's own id is a
- * prefix of all of them, so replacing or removing a person replaces or
- * removes everything that is theirs.
+ * prefix of all of them, so removing a person removes everything that is
+ * theirs. Saving one only replaces what this app writes (`putPerson`): other
+ * apps may add fields of their own to a person, or to one of their emails.
  */
 import {
   buildThing,
@@ -21,10 +22,13 @@ import {
   getThingAll,
   getUrl,
   getUrlAll,
+  removeThing,
+  setThing,
   type SolidDataset,
   type Thing,
 } from "@inrupt/solid-client";
 import { readLiteral } from "../lib/literal";
+import { mergeThing, type Owned } from "../lib/merge";
 import { DCT, RDF_TYPE, RDFS_LABEL, SC, SCHEMA, VCARD } from "./vocab";
 
 // ---------------------------------------------------------------- types
@@ -71,6 +75,8 @@ export interface Person {
   websites: string[];
   /** Normalized `https://www.linkedin.com/in/<slug>/`. */
   linkedin: string;
+  /** `@user:server`, or "". The CRM and chat apps match conversations on it. */
+  matrix: string;
   /** Google-style labels: "Friends", "Fix My MedTech". As typed, not lower-cased. */
   labels: string[];
   note: string;
@@ -91,7 +97,7 @@ export function emptyPerson(): Person {
   return {
     id: "", prefix: "", given: "", middle: "", family: "", suffix: "", nickname: "", name: "",
     company: "", title: "", department: "", emails: [], phones: [], addresses: [], birthday: "",
-    websites: [], linkedin: "", labels: [], note: "", starred: false, trashedAt: null,
+    websites: [], linkedin: "", matrix: "", labels: [], note: "", starred: false, trashedAt: null,
     source: "manual", externalIds: [],
   };
 }
@@ -155,7 +161,7 @@ export function matchesQuery(p: Person, query: string): boolean {
   const digits = (s: string) => s.replace(/\D/g, "");
   const text = fold(
     [
-      displayName(p), p.nickname, p.company, p.title, p.department, p.note, p.linkedin,
+      displayName(p), p.nickname, p.company, p.title, p.department, p.note, p.linkedin, p.matrix,
       ...p.emails.map((e) => e.value), ...p.labels, ...p.websites,
       ...p.addresses.map((a) => `${a.street} ${a.city} ${a.country}`),
     ].join(" ")
@@ -193,6 +199,18 @@ export function extractLinkedIn(text: string): string {
     if (url) return url;
   }
   return "";
+}
+
+/** `@user:server`, from that form, a matrix.to link or a `matrix:u/…` address; "" otherwise. */
+export function normalizeMatrixId(input: string): string {
+  let raw = input.trim();
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    // A stray % is not an escape: read it as typed.
+  }
+  const m = raw.match(/matrix\.to\/#\/(@[^/?]+)/i)?.[1] ?? raw.replace(/^matrix:u\/@?/i, "@");
+  return /^@[^\s:@]+:[^\s/?]+$/.test(m) ? m : "";
 }
 
 /** A web address with a scheme, or "" when it is not one. */
@@ -265,8 +283,18 @@ function withKind(url: string, kind: string) {
   return b;
 }
 
-/** Every Thing that makes up one person: theirs, and their emails, phones and addresses. */
-export function personToThings(p: Person, now = new Date()): Thing[] {
+type PartKind = "e" | "t" | "a";
+
+/**
+ * Every Thing that makes up one person: theirs, and their emails, phones and
+ * addresses. `partUrl` says where each of those goes; by default they are
+ * numbered in order.
+ */
+export function personToThings(
+  p: Person,
+  now = new Date(),
+  partUrl = (kind: PartKind, i: number): string => `${p.id}-${kind}${i}`
+): Thing[] {
   const id = p.id;
   const parts: Thing[] = [];
   let b = buildThing(createThing({ url: id }))
@@ -293,22 +321,23 @@ export function personToThings(p: Person, now = new Date()): Thing[] {
   for (const l of p.labels) lit(VCARD("category"), l);
   for (const w of p.websites) b = b.addUrl(VCARD("url"), w);
   if (p.linkedin) b = b.addUrl(SCHEMA("sameAs"), p.linkedin);
+  lit(SC("matrixId"), p.matrix);
   for (const x of p.externalIds) lit(SCHEMA("identifier"), x);
   if (p.starred) b = b.addBoolean(SC("starred"), true);
   if (p.trashedAt) b = b.addDatetime(SC("trashedAt"), p.trashedAt);
 
   p.emails.forEach((e, i) => {
-    const url = `${id}-e${i}`;
+    const url = partUrl("e", i);
     b = b.addUrl(VCARD("hasEmail"), url);
     parts.push(withKind(url, e.type).addUrl(VCARD("value"), `mailto:${e.value.trim()}`).build());
   });
   p.phones.forEach((t, i) => {
-    const url = `${id}-t${i}`;
+    const url = partUrl("t", i);
     b = b.addUrl(VCARD("hasTelephone"), url);
     parts.push(withKind(url, t.type).addUrl(VCARD("value"), telHref(t.value)).addStringNoLocale(SC("asTyped"), t.value.trim()).build());
   });
   p.addresses.forEach((a, i) => {
-    const url = `${id}-a${i}`;
+    const url = partUrl("a", i);
     b = b.addUrl(VCARD("hasAddress"), url);
     let ab = withKind(url, a.type);
     const put = (pred: string, v: string) => {
@@ -341,6 +370,159 @@ function valueOf(ds: SolidDataset, url: string, scheme: string): { value: string
   return value ? { value, type: kindOf(t) } : null;
 }
 
+// ---------------------------------------------------------------- saving over what is there
+
+/** Every predicate `personToThings` writes on a person. Add new ones here too: a test checks. */
+export const PERSON_PREDICATES = [
+  ...[
+    "fn", "honorific-prefix", "given-name", "additional-name", "family-name", "honorific-suffix", "nickname",
+    "organization-name", "title", "organization-unit", "bday", "note", "category", "url",
+    "hasEmail", "hasTelephone", "hasAddress",
+  ].map(VCARD),
+  DCT("created"), DCT("modified"), DCT("source"),
+  SCHEMA("sameAs"), SCHEMA("identifier"),
+  SC("starred"), SC("trashedAt"), SC("matrixId"),
+];
+
+/** The same for an email, a phone or an address; its kind is handled in `mergePart`. */
+export const PART_PREDICATES = [
+  ...["value", "street-address", "locality", "region", "postal-code", "country-name"].map(VCARD),
+  SC("asTyped"),
+];
+
+const PART_LINKS: [PartKind, string, string][] = [
+  ["e", VCARD("hasEmail"), "mailto:"],
+  ["t", VCARD("hasTelephone"), "tel:"],
+  ["a", VCARD("hasAddress"), ""],
+];
+
+const emailKey = (v: string) => v.trim().toLowerCase();
+const addressKey = (a: Omit<Address, "type">) =>
+  JSON.stringify([a.street, a.city, a.region, a.postcode, a.country].map((v) => v.trim()));
+
+/** What makes a stored email, phone or address the same one as in the record, or null if unreadable. */
+function partKey(ds: SolidDataset, kind: PartKind, url: string, scheme: string): string | null {
+  if (kind === "a") {
+    const t = getThing(ds, url);
+    return t ? addressKey(thingToAddress(t)) : null;
+  }
+  const v = valueOf(ds, url, scheme);
+  return v ? (kind === "e" ? emailKey(v.value) : telHref(v.value)) : null;
+}
+
+/** The emails, phones and addresses of a stored person that are Things of their own. */
+function storedParts(ds: SolidDataset, t: Thing): { kind: PartKind; key: string; thing: Thing }[] {
+  return PART_LINKS.flatMap(([kind, predicate, scheme]) =>
+    getUrlAll(t, predicate).flatMap((url) => {
+      const thing = getThing(ds, url);
+      const key = partKey(ds, kind, url, scheme);
+      return thing && key !== null ? [{ kind, key, thing }] : [];
+    })
+  );
+}
+
+function ownedPerson(ds: SolidDataset): Owned {
+  return {
+    predicates: PERSON_PREDICATES,
+    reads: (predicate, iri) => {
+      if (predicate === SCHEMA("sameAs")) return normalizeLinkedIn(iri) !== "";
+      const link = PART_LINKS.find(([, p]) => p === predicate);
+      return link ? partKey(ds, link[0], iri, link[2]) !== null : true;
+    },
+  };
+}
+
+/** One email, phone or address over the stored one. Its kind is only touched when it changed. */
+function mergePart(existing: Thing, next: Thing): Thing {
+  if (kindOf(existing) === kindOf(next)) return mergeThing(existing, next, { predicates: PART_PREDICATES });
+  return mergeThing(existing, next, {
+    predicates: [...PART_PREDICATES, RDF_TYPE, RDFS_LABEL],
+    reads: (predicate, iri) => predicate !== RDF_TYPE || iri in CLASS_KIND,
+  });
+}
+
+/**
+ * Writes a person into the document, keeping what other apps added.
+ *
+ * An email, phone or address that was already there keeps its Thing, found by
+ * value and not by position: removing the first of two emails must not move
+ * what another app said about the first onto the second.
+ */
+export function putPerson(ds: SolidDataset, p: Person, now = new Date()): SolidDataset {
+  const existing = getThing(ds, p.id);
+  const stored = existing ? storedParts(ds, existing) : [];
+  const keys: Record<PartKind, string[]> = {
+    e: p.emails.map((e) => emailKey(e.value)),
+    t: p.phones.map((t) => telHref(t.value)),
+    a: p.addresses.map(addressKey),
+  };
+  const used = new Set<string>();
+  const reused = new Map<string, Thing>();
+  for (const kind of ["e", "t", "a"] as const) {
+    keys[kind].forEach((key, i) => {
+      const match = stored.find((s) => s.kind === kind && s.key === key && !used.has(s.thing.url));
+      if (!match) return;
+      used.add(match.thing.url);
+      reused.set(`${kind}${i}`, match.thing);
+    });
+  }
+  const urls = new Map<string, string>();
+  const partUrl = (kind: PartKind, i: number): string => {
+    const slot = `${kind}${i}`;
+    let url = reused.get(slot)?.url ?? urls.get(slot);
+    for (let n = i; !url; n++) {
+      const free = `${p.id}-${kind}${n}`;
+      if (!used.has(free) && !getThing(ds, free)) url = free;
+    }
+    used.add(url);
+    urls.set(slot, url);
+    return url;
+  };
+
+  const [person, ...parts] = personToThings(p, now, partUrl);
+  const merged = mergeThing(existing, person, ownedPerson(ds));
+  // Only this app's own Things go: another app's may be shared between people.
+  for (const s of stored) if (!used.has(s.thing.url) && belongsTo(s.thing.url, p.id)) ds = removeThing(ds, s.thing);
+  ds = setThing(ds, merged);
+  for (const part of parts) {
+    const before = getThing(ds, part.url);
+    ds = setThing(ds, before ? mergePart(before, part) : part);
+  }
+  return ds;
+}
+
+/** Adds what other apps said about `fromId`, and about the emails, phones and addresses both have, to `intoId`. */
+export function carryOver(ds: SolidDataset, fromId: string, intoId: string): SolidDataset {
+  const from = getThing(ds, fromId);
+  const into = getThing(ds, intoId);
+  if (!from || !into) return ds;
+  const targets = storedParts(ds, into);
+  ds = setThing(ds, mergeThing(from, into, ownedPerson(ds)));
+  for (const s of storedParts(ds, from)) {
+    const target = targets.find((t) => t.kind === s.kind && t.key === s.key);
+    const now = target && getThing(ds, target.thing.url);
+    if (now) ds = setThing(ds, mergePart(s.thing, now));
+  }
+  return ds;
+}
+
+/** A person's Things as stored, other apps' fields included, to put back on undo. */
+export function storedThings(ds: SolidDataset, id: string): Thing[] {
+  const t = getThing(ds, id);
+  return t ? [t, ...storedParts(ds, t).map((s) => s.thing)] : [];
+}
+
+function thingToAddress(a: Thing): Address {
+  return {
+    street: str(a, VCARD("street-address")),
+    city: str(a, VCARD("locality")),
+    region: str(a, VCARD("region")),
+    postcode: str(a, VCARD("postal-code")),
+    country: str(a, VCARD("country-name")),
+    type: kindOf(a),
+  };
+}
+
 export function thingToPerson(ds: SolidDataset, t: Thing): Person | null {
   if (!getUrlAll(t, RDF_TYPE).includes(PERSON_TYPE)) return null;
   const sameAs = getUrlAll(t, SCHEMA("sameAs"));
@@ -349,14 +531,7 @@ export function thingToPerson(ds: SolidDataset, t: Thing): Person | null {
   const addresses = getUrlAll(t, VCARD("hasAddress"))
     .map((u) => getThing(ds, u))
     .filter((a): a is Thing => !!a)
-    .map((a) => ({
-      street: str(a, VCARD("street-address")),
-      city: str(a, VCARD("locality")),
-      region: str(a, VCARD("region")),
-      postcode: str(a, VCARD("postal-code")),
-      country: str(a, VCARD("country-name")),
-      type: kindOf(a),
-    }));
+    .map(thingToAddress);
   const given = str(t, VCARD("given-name"));
   const family = str(t, VCARD("family-name"));
   return {
@@ -379,6 +554,7 @@ export function thingToPerson(ds: SolidDataset, t: Thing): Person | null {
     birthday: str(t, VCARD("bday")),
     websites: getUrlAll(t, VCARD("url")),
     linkedin: sameAs.map(normalizeLinkedIn).find(Boolean) ?? "",
+    matrix: str(t, SC("matrixId")),
     labels: getStringNoLocaleAll(t, VCARD("category")),
     note: str(t, VCARD("note")),
     starred: getBoolean(t, SC("starred")) ?? false,

@@ -17,12 +17,13 @@ function secondLine(p: Person): string {
   return [p.title && p.company ? `${p.title}, ${p.company}` : p.title || p.company, p.emails[0]?.value, p.phones[0]?.value].filter(Boolean).slice(0, 2).join(" · ");
 }
 
-function row(p: Person): string {
-  const sel = selected.has(p.id);
+/** One line of a list of people. `ticks` shows the checkbox while selecting. */
+export function personRow(p: Person, ticks = false): string {
+  const sel = ticks && selected.has(p.id);
   return `
     <li class="person-row${sel ? " is-row-selected" : ""}" data-id="${esc(p.id)}">
       ${
-        selecting
+        ticks
           ? `<label class="row-check"><input type="checkbox" class="pick"${sel ? " checked" : ""} aria-label="Select ${esc(displayName(p))}" /></label>`
           : ""
       }
@@ -47,7 +48,7 @@ function renderRows(ctx: Ctx, people: Person[]): string {
   if (shown.length === 0) return `<p class="hint">Nobody matches “${esc(q)}”.</p>`;
   const starred = q ? [] : shown.filter((p) => p.starred);
   const parts: string[] = [];
-  if (starred.length) parts.push(`<h2 class="list-heading">Starred contacts (${starred.length})</h2><ul class="people">${starred.map(row).join("")}</ul>`);
+  if (starred.length) parts.push(`<h2 class="list-heading">Starred contacts (${starred.length})</h2><ul class="people">${starred.map((p) => personRow(p, selecting)).join("")}</ul>`);
   parts.push(`<h2 class="list-heading">${q ? `Results (${shown.length})` : `Contacts (${shown.length})`}</h2>`);
   let letter = "";
   let open = false;
@@ -60,7 +61,7 @@ function renderRows(ctx: Ctx, people: Person[]): string {
       letter = l;
       open = true;
     }
-    parts.push(row(p));
+    parts.push(personRow(p, selecting));
   }
   if (open) parts.push("</ul>");
   return parts.join("");

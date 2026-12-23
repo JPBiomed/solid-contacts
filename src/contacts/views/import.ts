@@ -12,8 +12,9 @@
 import { getSolidDataset, getStringNoLocale, getStringNoLocaleAll, getThingAll, getUrlAll } from "@inrupt/solid-client";
 import { authFetch } from "../../lib/auth";
 import { GOOGLE_CLIENT_ID } from "../../config";
-import { displayName, emptyPerson } from "../model";
-import { finish, isUsable, parseContactsFile } from "../files";
+import { displayName, emptyPerson, normalizeMatrixId } from "../model";
+import { TO_CONNECT } from "../capture";
+import { decodeContactsFile, finish, isUsable, readContactsFile, type FileRead } from "../files";
 import { readGoogleAccount, requestToken } from "../google";
 import { canPickFromPhone, pickFromPhone } from "../phone";
 import { importWrites, planImport, type ImportOptions, type PlanRow, type RowStatus, type Source } from "../plan";
@@ -58,7 +59,7 @@ const STATUS_TEXT: Record<RowStatus, string> = {
   new: "New",
   update: "Adds to",
   same: "Already here as",
-  name: "Same name as",
+  name: "Maybe the same as",
 };
 
 // ---------------------------------------------------------------- sources
@@ -82,17 +83,39 @@ async function addPhone(ctx: Ctx): Promise<void> {
   renderImport(ctx);
 }
 
+/** What a file held that did not come across, so nobody finds out months later. */
+function fileNotices(read: FileRead): string[] {
+  const out: string[] = [];
+  if (read.mangled) out.push(`${read.mangled} phone ${read.mangled === 1 ? "number was" : "numbers were"} damaged by a spreadsheet (like 3,24E+10) and left out. Export again from Google and import that file without opening it first.`);
+  if (read.unread.length) out.push(`Not brought in: ${read.unread.join(", ")}.`);
+  if (read.skipped) out.push(`${read.skipped} ${read.skipped === 1 ? "entry has" : "entries have"} no name, company, email or phone and ${read.skipped === 1 ? "was" : "were"} left out.`);
+  return out;
+}
+
 async function addFiles(ctx: Ctx, files: File[]): Promise<void> {
   for (const file of files) {
-    const people = parseContactsFile(await file.text(), "file");
+    const read = readContactsFile(decodeContactsFile(await file.arrayBuffer()), "file");
+    const people = read.people;
     if (people.length === 0) {
       toast(`No contacts found in ${file.name}. Is it a vCard (.vcf) or CSV export?`, { durationMs: 8000 });
       continue;
     }
-    const id = `file:${file.name}`;
-    state.sources.set(id, { id, name: file.name, kind: "file", people, label: state.sources.get(id)?.label ?? "" });
+    // Google calls every account's export "contacts.csv": told apart by content, or
+    // the second account silently replaced the first.
+    const id = `file:${file.name}:${file.size}:${file.lastModified}`;
+    const same = [...state.sources.values()].filter((s) => s.id !== id && s.kind === "file" && s.name.replace(/ \(file \d+\)$/, "") === file.name).length;
+    const name = state.sources.get(id)?.name ?? (same ? `${file.name} (file ${same + 1})` : file.name);
+    state.sources.set(id, { id, name, kind: "file", people, label: state.sources.get(id)?.label ?? "", notices: fileNotices(read) });
   }
   renderImport(ctx);
+}
+
+const CRM_VOCAB = "https://w3id.org/solid-crm/vocab#";
+
+/** The CRM's LinkedIn board as labels: Contacts has no board of its own. */
+function linkedinStep(status: string | null): string[] {
+  const label = { interesting: TO_CONNECT, "request-sent": "Request sent", connected: "Connected", met: "Met" }[status ?? ""];
+  return label ? [label] : [];
 }
 
 /**
@@ -123,7 +146,8 @@ async function addCrm(ctx: Ctx): Promise<void> {
         id: "",
         source: "crm",
         externalIds: [...p.externalIds, `crm:${t.url}`],
-        labels: getStringNoLocaleAll(t, "https://schema.org/keywords"),
+        labels: [...getStringNoLocaleAll(t, "https://schema.org/keywords"), ...linkedinStep(getStringNoLocale(t, `${CRM_VOCAB}linkedinStatus`))],
+        matrix: normalizeMatrixId(getStringNoLocale(t, `${CRM_VOCAB}matrixId`) ?? ""),
         company: getUrlAll(t, "https://schema.org/worksFor").map((o) => orgName.get(o) ?? "").find(Boolean) ?? "",
       });
     })
@@ -152,6 +176,7 @@ function renderRow(r: PlanRow): string {
   const link = r.match ? `<a href="${esc(personHref(r.match))}">${esc(displayName(r.match))}</a>` : "";
   let what = `<span class="import-status import-${r.status}">${STATUS_TEXT[r.status]}</span>`;
   if (r.status !== "new") what += ` ${link}`;
+  if (r.status === "name") what += r.why === "email" ? ": same email, another name" : ": same name";
   if (r.status === "update" && r.adds.length) what += `: ${esc(r.adds.join(", "))}`;
   if (r.status === "name") {
     what += `
@@ -192,7 +217,7 @@ function renderSummary(rows: PlanRow[]): string {
     <p class="lead">${rows.length} people: ${n("new")} new, ${n("update")} with details to add, ${n("same")} already here.</p>
     ${
       n("name")
-        ? `<p class="notice">${n("name") === 1 ? "1 person has" : `${n("name")} people have`} the same name as someone already here, and nothing else in common. ${n("name") === 1 ? "They're" : "They're"} added as someone else unless you say they're the same.
+        ? `<p class="notice">${n("name") === 1 ? "1 person has" : `${n("name")} people have`} the name or the email of someone already here, but not both. They're added as someone else unless you say they're the same.
             <button type="button" class="link-button" data-status="name">Check them</button> ·
             <button type="button" class="link-button" id="merge-names">They're the same: merge all</button></p>`
         : ""
@@ -215,13 +240,20 @@ function renderImport(ctx: Ctx): void {
     body: `
       <p class="lead">Bring in everyone. The same person found in several places becomes one contact, and someone already here only gets what's missing.</p>
       <div class="source-grid">
-        <button type="button" class="source-card" id="add-google"${clientId ? "" : " disabled"}>${ICON.google}<strong>Google account</strong><span class="hint">${clientId ? "Contacts, labels and Other contacts. One account at a time: personal and work." : "Set up Google sign-in in Settings first."}</span></button>
-        <button type="button" class="source-card" id="add-phone"${canPickFromPhone() ? "" : " disabled"}>${ICON.mobile}<strong>This phone</strong><span class="hint">${canPickFromPhone() ? "Pick people from the phone's contacts." : "Open this app in Chrome on Android to pick from the phone's contacts."}</span></button>
-        <label class="source-card" id="drop">${ICON.file}<strong>Files</strong><span class="hint">Drop or choose .vcf or .csv files, from Google, a phone or Outlook.</span>
+        <label class="source-card" id="drop">${ICON.file}<strong>Files</strong><span class="hint">Drop or choose .csv or .vcf files, from Google, a phone or Outlook. Several at once is fine.</span>
           <input type="file" id="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" multiple class="visually-hidden" /></label>
+        <button type="button" class="source-card" id="add-phone"${canPickFromPhone() ? "" : " disabled"}>${ICON.mobile}<strong>This phone</strong><span class="hint">${canPickFromPhone() ? "Pick people from the phone's contacts." : "Open this app in Chrome on Android to pick from the phone's contacts."}</span></button>
         <button type="button" class="source-card" id="add-crm">${ICON.work}<strong>The CRM</strong><span class="hint">The people already in your Maps of Making CRM.</span></button>
+        ${clientId ? `<button type="button" class="source-card" id="add-google">${ICON.google}<strong>Google account</strong><span class="hint">Contacts, labels and Other contacts. One account at a time: personal and work.</span></button>` : ""}
       </div>
-      ${again.length ? `<p class="hint">Check again: ${again.map((a) => `<button type="button" class="link-button again" data-account="${esc(a)}">${esc(a)}</button>`).join(" · ")}</p>` : ""}
+      <details class="steps-details"${sources.length || ctx.data.people.length ? "" : " open"}><summary>How to get the file from Google</summary>
+        <ol class="steps">
+          <li>On a computer, open <a href="https://contacts.google.com" target="_blank" rel="noopener">contacts.google.com</a> with the account you want.</li>
+          <li>Press <strong>Export</strong>, in the menu on the left or above the list. Choose <strong>Contacts</strong> and <strong>Google CSV</strong>, then Export.</li>
+          <li>Drop the file here as it is. Opening it in a spreadsheet first can damage phone numbers.</li>
+          <li>Do the same for each account, and give each file a label below, such as “personal” or “mapsofmaking”.</li>
+        </ol></details>
+      ${clientId && again.length ? `<p class="hint">Check again: ${again.map((a) => `<button type="button" class="link-button again" data-account="${esc(a)}">${esc(a)}</button>`).join(" · ")}</p>` : ""}
       ${
         sources.length
           ? `<section class="card-section stack" aria-labelledby="sources-h">
@@ -232,8 +264,9 @@ function renderImport(ctx: Ctx): void {
                 <li data-source="${esc(s.id)}">
                   ${sourceIcon(s.kind)}
                   <span class="source-name"><strong>${esc(s.name)}</strong> <span class="hint">${s.people.length}</span></span>
-                  <label class="source-label">Label everyone <input type="text" class="source-label-input" value="${esc(s.label)}" placeholder="none" /></label>
+                  <label class="source-label">Label everyone <input type="text" class="source-label-input" value="${esc(s.label)}" placeholder="${s.kind === "file" ? "e.g. personal" : "none"}" /></label>
                   <button type="button" class="ghost icon-button source-remove" aria-label="Remove ${esc(s.name)}">${ICON.close}</button>
+                  ${s.notices?.length ? `<p class="notice source-notice">${s.notices.map(esc).join("<br>")}</p>` : ""}
                 </li>`
                 )
                 .join("")}</ul>
@@ -247,7 +280,7 @@ function renderImport(ctx: Ctx): void {
                 <input type="search" name="q" value="${esc(state.filter.q)}" placeholder="Search the import" aria-label="Search the import" />
                 <select name="status" aria-label="Show">
                   <option value="">Everyone</option>
-                  ${(["new", "update", "name", "same"] as RowStatus[]).map((s) => `<option value="${s}"${state.filter.status === s ? " selected" : ""}>${{ new: "New", update: "Adds details", name: "Same name only", same: "Already here" }[s]}</option>`).join("")}
+                  ${(["new", "update", "name", "same"] as RowStatus[]).map((s) => `<option value="${s}"${state.filter.status === s ? " selected" : ""}>${{ new: "New", update: "Adds details", name: "Maybe the same", same: "Already here" }[s]}</option>`).join("")}
                 </select>
               </form>
               <div id="rows">${renderRows(rows)}</div>
@@ -349,7 +382,7 @@ function wire(ctx: Ctx, clientId: string, rows: PlanRow[]): void {
     }
     if (t.id === "merge-names") {
       for (const r of rows) if (r.status === "name") state.mergeByName.add(r.key);
-      toast("They'll be merged into the people with the same name.");
+      toast("They'll be merged into the people they match.");
       refreshRows();
     }
     if (t.id === "import-run") void busy(t as HTMLButtonElement, () => run(ctx));
@@ -367,7 +400,11 @@ async function run(ctx: Ctx): Promise<void> {
   });
   toast(`Imported: ${created} new, ${updated} updated.`, { durationMs: 8000 });
   state.skip.clear();
-  await ctx.refresh();
+  // Done with these: left in place they would show again as "already here".
+  state.sources.clear();
+  state.mergeByName.clear();
+  state.filter = { q: "", status: "" };
+  ctx.go("/");
 }
 
 registerRoute({ pattern: "/import", render: renderImport });

@@ -13,6 +13,9 @@
  * already in Contacts.
  */
 
+/** Given to someone captured from LinkedIn: who to get in touch with is a label, not a board. */
+export const TO_CONNECT = "To connect";
+
 /**
  * The person's name from what the LinkedIn app shares. Best effort: the app
  * shares "Check out Jane Doe’s profile on LinkedIn https://…" in English and a

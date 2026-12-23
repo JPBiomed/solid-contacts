@@ -124,8 +124,8 @@ function renderSettings(ctx: Ctx): void {
           <label class="check-row"><input type="radio" name="sortBy" value="first"${s.sortBy === "first" ? " checked" : ""} /> First name</label>
           <label class="check-row"><input type="radio" name="sortBy" value="last"${s.sortBy === "last" ? " checked" : ""} /> Last name</label>
         </fieldset>
-        <h2>Google sign-in</h2>
-        <p class="hint">To bring in contacts from your Google accounts, Contacts needs a Google client ID. You create it once (about 10 minutes):</p>
+        <details class="steps-details"><summary>Google sign-in (optional)</summary>
+        <p class="hint">You don't need this: <a href="#/import">importing the file Google exports</a> brings in the same contacts. Signing in also reads Other contacts and can check again later. It needs a Google client ID, created once (about 10 minutes):</p>
         <ol class="steps">
           <li>In <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud</a>, create a project, e.g. "My contacts".</li>
           <li>Turn on the <a href="https://console.cloud.google.com/apis/library/people.googleapis.com" target="_blank" rel="noopener">People API</a> for it.</li>
@@ -139,6 +139,7 @@ function renderSettings(ctx: Ctx): void {
             ? `<p class="hint">This build has a client ID built in.</p>`
             : `<div class="field"><label for="f-client">Google client ID</label><input id="f-client" name="client" value="${esc(s.googleClientId)}" placeholder="1234567890-abc….apps.googleusercontent.com" /></div>`
         }
+        </details>
         <div><button type="submit">Save settings</button></div>
       </form>
       <section class="card-section stack" aria-labelledby="capture-h">

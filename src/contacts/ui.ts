@@ -13,6 +13,7 @@ import { APP_NAME } from "../config";
 import { duplicateGroups } from "./dedupe";
 import { ICON } from "./icons";
 import { avatarHue, initials, labelCounts, type Person } from "./model";
+import { organizationsOf } from "./organizations";
 import { shortId, type Ctx } from "./routes";
 
 export { esc, toast };
@@ -58,7 +59,7 @@ export function mergeKey(group: Person[]): string {
 }
 export function mergeSuggestions(people: Person[]): Person[][] {
   const dismissed = dismissedMerges();
-  return duplicateGroups(active(people)).filter((g) => !dismissed.has(mergeKey(g)));
+  return duplicateGroups(active(people), { loose: true }).filter((g) => !dismissed.has(mergeKey(g)));
 }
 
 function navItem(href: string, icon: string, label: string, current: boolean, count?: number | string): string {
@@ -94,6 +95,7 @@ export function renderFrame(
       <nav class="side" id="side" aria-label="Sections">
         <a class="create-button" href="#/new">${ICON.plus}<span>Create contact</span></a>
         ${navItem("#/", ICON.person, "Contacts", s === "contacts", people.length)}
+        ${navItem("#/organizations", ICON.work, "Organizations", s === "organizations", organizationsOf(people).length)}
         ${navItem("#/merge", ICON.merge, "Merge & fix", s === "merge", suggestions)}
         <div class="side-heading"><span>Labels</span><button type="button" class="ghost icon-button small" id="new-label" aria-label="Create label">${ICON.plus}</button></div>
         ${labels.map(([l, n]) => navItem(`#/label/${encodeURIComponent(l)}`, ICON.label, l, s === `label:${l}`, n)).join("")}

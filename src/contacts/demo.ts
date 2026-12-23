@@ -9,7 +9,7 @@ export async function seedDemo(store: ContactsStore): Promise<void> {
     p({ given: "Ben", family: "Sample", company: "Example Guild", title: "Woodworking lead", emails: [{ value: "ben@example.org", type: "work" }], labels: ["Makers"] }),
     p({ given: "Chloé", family: "Placeholder", company: "Example Foundation", title: "Programme officer", linkedin: "https://www.linkedin.com/in/chloe-placeholder/", labels: ["Funders"], source: "linkedin" }),
     p({ given: "Dan", family: "Demo", phones: [{ value: "0470 00 00 02", type: "mobile" }], emails: [{ value: "dan@example.net", type: "home" }], addresses: [{ street: "Example street 1", city: "Brussels", region: "", postcode: "1000", country: "Belgium", type: "home" }] }),
-    p({ given: "Dan", family: "Demo", emails: [{ value: "d.demo@example.com", type: "work" }], company: "Example Co" }),
+    p({ given: "Dan", family: "Demo", emails: [{ value: "d.demo@example.com", type: "work" }], company: "Fablab example", matrix: "@dan:example.org" }),
     p({ name: "Eve Invented", emails: [{ value: "eve@example.org", type: "home" }], labels: ["Fix My MedTech"] }),
   ]);
 }
