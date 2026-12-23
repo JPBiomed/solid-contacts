@@ -13,6 +13,8 @@ export interface Source {
   people: Person[];
   /** Given to everyone from this source as a label, e.g. "personal". Empty for none. */
   label: string;
+  /** What could not be read from it, in words. */
+  notices?: string[];
 }
 
 export interface ImportOptions {
@@ -28,6 +30,8 @@ export interface PlanRow {
   person: Person;
   match: Person | null;
   status: RowStatus;
+  /** What a "name" row has in common with its match. */
+  why?: "email" | "name";
   adds: string[];
   sources: string[];
 }
@@ -49,7 +53,7 @@ export function joinAcross(sources: Source[], opts: ImportOptions): { person: Pe
   const from = new Map<Person, string>();
   for (const s of sources) for (const p of labelled(s, opts)) from.set(p, s.id);
   const all = [...from.keys()];
-  const groups = duplicateGroups(all, false);
+  const groups = duplicateGroups(all, { byName: false });
   const grouped = new Set(groups.flat());
   const singles = all.filter((p) => !grouped.has(p)).map((p) => ({ person: p, sources: [from.get(p)!] }));
   const joined = groups.map((g) => {
@@ -64,12 +68,22 @@ export function joinAcross(sources: Source[], opts: ImportOptions): { person: Pe
 
 export function planImport(sources: Source[], existing: Person[], opts: ImportOptions): PlanRow[] {
   const index = new PeopleIndex(existing);
+  const used = new Map<string, number>();
   return joinAcross(sources, opts).map(({ person, sources: sourcesOf }) => {
-    const key = [...person.externalIds, ...person.emails.map((e) => e.value.toLowerCase()), ...person.phones.map((t) => t.value), displayName(person)].sort()[0] ?? "";
+    const base = [...person.externalIds, ...person.emails.map((e) => e.value.toLowerCase()), ...person.phones.map((t) => t.value), displayName(person)].sort()[0] ?? "";
+    // Colleagues share an email or phone, so the name is in the key too, and a number if even that repeats.
+    const named = `${base}|${displayName(person)}`;
+    const times = used.get(named) ?? 0;
+    used.set(named, times + 1);
+    const key = times ? `${named}|${times}` : named;
     const m = index.match(person);
     if (!m) return { key, person, match: null, status: "new", adds: [], sources: sourcesOf };
-    if (m.byNameOnly) return { key, person, match: m.person, status: "name", adds: [], sources: sourcesOf };
     const adds = whatMergeAdds(m.person, person);
+    if (!m.sure) {
+      // Nothing to add: someone known only by name, from importing the same file again.
+      if (m.why === "name" && adds.length === 0) return { key, person, match: m.person, status: "same", adds, sources: sourcesOf };
+      return { key, person, match: m.person, status: "name", why: m.why === "email" ? "email" : "name", adds, sources: sourcesOf };
+    }
     const idsNew = person.externalIds.some((x) => !m.person.externalIds.includes(x));
     return { key, person, match: m.person, status: adds.length || idsNew ? "update" : "same", adds, sources: sourcesOf };
   });

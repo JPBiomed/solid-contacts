@@ -17,6 +17,7 @@ import {
   formatAddress,
   formatBirthday,
   normalizeLinkedIn,
+  normalizeMatrixId,
   normalizeUrl,
   PHONE_TYPES,
   telHref,
@@ -27,8 +28,9 @@ import {
 } from "../model";
 import { PeopleIndex } from "../dedupe";
 import { toVcard } from "../files";
-import { nameFromShare } from "../capture";
-import { registerRoute, type Ctx } from "../routes";
+import { nameFromShare, TO_CONNECT } from "../capture";
+import { organizationHref } from "../organizations";
+import { registerRoute, shortId, type Ctx } from "../routes";
 import { ICON } from "../icons";
 import { $, active, avatar, busy, byShortId, chips, download, esc, personHref, renderFrame, toast } from "../ui";
 
@@ -46,7 +48,13 @@ function fileName(p: Person): string {
 
 function renderPerson(ctx: Ctx): void {
   const p = byShortId(ctx.data.people, ctx.params.id);
-  if (!p) return notFound(ctx);
+  if (!p) {
+    // Merged into someone else since the link was made: go there.
+    const to = [...ctx.data.moved].find(([from]) => shortId(from) === ctx.params.id)?.[1];
+    const now = to && ctx.data.people.find((x) => x.id === to);
+    if (now) return ctx.go(personHref(now).slice(1));
+    return notFound(ctx);
+  }
   const phone = p.phones[0]?.value;
   const mobile = p.phones.find((t) => t.type === "mobile")?.value ?? phone;
   const email = p.emails[0]?.value;
@@ -56,6 +64,7 @@ function renderPerson(ctx: Ctx): void {
     mobile && `<a class="quick" href="sms:${esc(telHref(mobile).slice(4))}">${ICON.message}<span>Text</span></a>`,
     email && `<a class="quick" href="mailto:${esc(email)}">${ICON.mail}<span>Email</span></a>`,
     wa && `<a class="quick" href="https://wa.me/${esc(wa)}" target="_blank" rel="noopener">${ICON.chat}<span>WhatsApp</span></a>`,
+    p.matrix && `<a class="quick" href="https://matrix.to/#/${encodeURIComponent(p.matrix)}" target="_blank" rel="noopener">${ICON.chat}<span>Matrix</span></a>`,
     p.linkedin && `<a class="quick" href="${esc(p.linkedin)}" target="_blank" rel="noopener">${ICON.link}<span>LinkedIn</span></a>`,
   ].filter(Boolean);
 
@@ -69,8 +78,9 @@ function renderPerson(ctx: Ctx): void {
     ...(p.birthday ? [line(ICON.cake, esc(formatBirthday(p.birthday)), "Birthday")] : []),
     ...p.websites.map((w) => line(ICON.link, `<a href="${esc(w)}" target="_blank" rel="noopener">${esc(w.replace(/^https?:\/\//, "").replace(/\/$/, ""))}</a>`)),
     ...(p.linkedin ? [line(ICON.link, `<a href="${esc(p.linkedin)}" target="_blank" rel="noopener">${esc(p.linkedin.replace(/^https:\/\/www\./, ""))}</a>`, "LinkedIn")] : []),
+    ...(p.matrix ? [line(ICON.chat, `<a href="https://matrix.to/#/${encodeURIComponent(p.matrix)}" target="_blank" rel="noopener">${esc(p.matrix)}</a>`, "Matrix")] : []),
   ];
-  const work = [p.title, p.department, p.company].filter(Boolean).join(", ");
+  const work = [esc(p.title), esc(p.department), p.company && `<a href="${esc(organizationHref(p.company))}">${esc(p.company)}</a>`].filter(Boolean).join(", ");
 
   renderFrame(ctx, {
     title: displayName(p),
@@ -97,7 +107,7 @@ function renderPerson(ctx: Ctx): void {
         ${avatar(p, "l")}
         <h2 class="card-name">${esc(displayName(p))}</h2>
         ${p.nickname && p.nickname !== displayName(p) ? `<p class="hint">“${esc(p.nickname)}”</p>` : ""}
-        ${work ? `<p class="card-work">${esc(work)}</p>` : ""}
+        ${work ? `<p class="card-work">${work}</p>` : ""}
         ${chips(p.labels)}
       </div>
       ${quick.length ? `<nav class="quick-row" aria-label="Contact ${esc(displayName(p))}">${quick.join("")}</nav>` : ""}
@@ -211,7 +221,9 @@ function prefill(q: URLSearchParams): Person {
   if (q.get("phone")) p.phones = [{ value: q.get("phone")!, type: "mobile" }];
   p.note = q.get("note") ?? "";
   p.source = q.get("source") ?? (p.linkedin ? "linkedin" : "manual");
+  p.matrix = normalizeMatrixId(q.get("matrix") ?? "");
   if (q.get("label")) p.labels = [q.get("label")!];
+  else if (p.source === "linkedin") p.labels = [TO_CONNECT];
   return p;
 }
 
@@ -225,7 +237,7 @@ function renderForm(ctx: Ctx, mode: "new" | "edit"): void {
     p = prefill(ctx.query);
     // Already here? Open them rather than making a second one.
     const known = p.linkedin || p.emails.length || p.phones.length ? new PeopleIndex(active(ctx.data.people)).match(p) : null;
-    if (known && !known.byNameOnly) {
+    if (known?.sure) {
       toast(`${displayName(known.person)} is already in your contacts.`);
       ctx.go(personHref(known.person).slice(1));
       return;
@@ -305,6 +317,7 @@ function renderForm(ctx: Ctx, mode: "new" | "edit"): void {
           <div class="form-icon">${ICON.link}</div>
           <div class="stack">
             ${input("LinkedIn", "linkedin", p.linkedin, 'type="url" inputmode="url" placeholder="https://www.linkedin.com/in/…"')}
+            ${input("Matrix ID", "matrix", p.matrix, 'placeholder="@name:server.org" autocapitalize="none" spellcheck="false"')}
             <div class="field"><label for="f-websites">Websites</label><textarea id="f-websites" name="websites" rows="2" placeholder="One per line">${esc(p.websites.join("\n"))}</textarea></div>
           </div>
         </section>
@@ -368,6 +381,11 @@ function renderForm(ctx: Ctx, mode: "new" | "edit"): void {
       toast("That LinkedIn address doesn't look like a profile (linkedin.com/in/…).");
       return;
     }
+    const matrix = normalizeMatrixId(val("matrix"));
+    if (val("matrix") && !matrix) {
+      toast("A Matrix ID looks like @name:server.org.");
+      return;
+    }
     const newLabel = val("newLabel");
     const birthday = val("birthday") || (p.birthday.startsWith("--") ? p.birthday : "");
     const updated: Person = {
@@ -377,6 +395,7 @@ function renderForm(ctx: Ctx, mode: "new" | "edit"): void {
       company: val("company"), title: val("title"), department: val("department"),
       emails: pairs("email"), phones: pairs("phone"), addresses, birthday,
       linkedin,
+      matrix,
       websites: val("websites").split(/\n/).map(normalizeUrl).filter(Boolean),
       labels: [...new Set([...all("labels"), ...(newLabel ? [newLabel] : [])])],
       note: val("note"),

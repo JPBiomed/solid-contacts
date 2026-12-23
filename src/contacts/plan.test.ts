@@ -35,6 +35,21 @@ describe("import plan", () => {
     expect(planImport([home], existing, { ...opts, includeOther: false })).toHaveLength(1);
   });
 
+  it("adds nobody when the same file comes in twice, even those known only by name", () => {
+    const file: Source = { id: "f", name: "contacts.csv", kind: "file", label: "personal", people: [p({ given: "Only", family: "Name" }), p({ given: "Ana", phones: [{ value: "0470 00 00 01", type: "mobile" }] })] };
+    const first = importWrites(planImport([file], [], opts), new Set(), new Set()).people.map((x, i) => ({ ...x, id: `x#${i}` }));
+    expect(first).toHaveLength(2);
+    expect(planImport([file], first, opts).map((r) => r.status)).toEqual(["same", "same"]);
+  });
+
+  it("gives colleagues who share a number rows of their own", () => {
+    const office = [{ value: "02 555 00 00", type: "work" }];
+    const rows = planImport([{ id: "f", name: "f", kind: "file", label: "", people: [p({ given: "Ann", phones: office }), p({ given: "Bob", phones: office })] }], [], opts);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].key).not.toBe(rows[1].key);
+    expect(importWrites(rows, new Set([rows[0].key]), new Set()).created).toBe(1);
+  });
+
   it("saves new people and merges into existing ones", () => {
     const rows = planImport([home, work], existing, opts);
     const w = importWrites(rows, new Set(), new Set());

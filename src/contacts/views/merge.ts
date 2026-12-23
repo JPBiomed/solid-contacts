@@ -1,10 +1,12 @@
 /**
  * Merge & fix: people who look like the same person. Shared email, phone,
- * LinkedIn or import id, or the same full name. Merging keeps everything both
+ * LinkedIn or import id, or the same full name. An email shared under two
+ * different names is shown too, but "Merge all" leaves it for a person to judge:
+ * it may be Bob and Robert, or everyone who used info@. Merging keeps everything both
  * had, in the card with the most details, so the fuller card absorbs the
  * thinner one.
  */
-import { mergePeople, whatMergeAdds } from "../dedupe";
+import { groupAgrees, mergePeople, whatMergeAdds } from "../dedupe";
 import { displayName, type Person } from "../model";
 import { registerRoute, type Ctx } from "../routes";
 import { avatar, busy, dismissMerge, esc, mergeKey, mergeSuggestions, personHref, renderFrame, toast } from "../ui";
@@ -21,8 +23,7 @@ export function mergeGroup(group: Person[]): { kept: Person; removed: string[] }
 
 async function apply(ctx: Ctx, groups: Person[][]): Promise<void> {
   const results = groups.map(mergeGroup);
-  await ctx.store.saveMany(results.map((r) => r.kept));
-  await ctx.store.removeMany(results.flatMap((r) => r.removed));
+  await ctx.store.mergeMany(results);
   const before = groups.flat();
   toast(groups.length === 1 ? `Merged into ${displayName(results[0].kept)}.` : `Merged ${groups.length} groups.`, {
     undo: () =>
@@ -36,14 +37,15 @@ async function apply(ctx: Ctx, groups: Person[][]): Promise<void> {
 
 function renderMerge(ctx: Ctx): void {
   const groups = mergeSuggestions(ctx.data.people);
+  const clear = groups.filter(groupAgrees);
   renderFrame(ctx, {
     title: "Merge & fix",
     section: "merge",
-    actions: groups.length > 1 ? `<button type="button" id="merge-all">Merge all (${groups.length})</button>` : "",
+    actions: clear.length > 1 ? `<button type="button" id="merge-all">Merge all (${clear.length})</button>` : "",
     body:
       groups.length === 0
         ? `<div class="empty-state stack"><h2>No duplicates</h2><p class="lead">Nobody here looks like the same person twice.</p></div>`
-        : `<p class="hint">These look like the same person: they share an email, a phone, LinkedIn or their full name. Merging keeps every detail of each.</p>
+        : `<p class="hint">These look like the same person: they share an email, a phone, LinkedIn or their full name. Merging keeps every detail of each.${clear.length < groups.length ? " Those with different names are not part of Merge all." : ""}</p>
            <ul class="merge-list">${groups
              .map((g) => {
                const { kept } = mergeGroup(g);
@@ -53,13 +55,14 @@ function renderMerge(ctx: Ctx): void {
                <ul class="merge-people">${g
                  .map((p) => `<li>${avatar(p)}<a href="${esc(personHref(p))}">${esc(displayName(p))}</a><span class="hint">${esc([p.emails[0]?.value, p.phones[0]?.value, p.company].filter(Boolean).join(" · "))}</span></li>`)
                  .join("")}</ul>
+               ${groupAgrees(g) ? "" : `<p class="notice">Same email, different names. Check before merging.</p>`}
                ${adds.length ? `<p class="hint">Merging adds ${esc([...new Set(adds)].join(", "))} to ${esc(displayName(kept))}.</p>` : ""}
                <div class="merge-actions"><button type="button" class="ghost small" data-act="dismiss">Dismiss</button><button type="button" class="small" data-act="merge">Merge</button></div>
              </li>`;
              })
              .join("")}</ul>`,
   });
-  ctx.app.querySelector("#merge-all")?.addEventListener("click", (e) => void busy(e.currentTarget as HTMLButtonElement, () => apply(ctx, groups)));
+  ctx.app.querySelector("#merge-all")?.addEventListener("click", (e) => void busy(e.currentTarget as HTMLButtonElement, () => apply(ctx, clear)));
   ctx.app.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((b) =>
     b.addEventListener("click", () => {
       const key = b.closest<HTMLElement>("[data-key]")!.dataset.key!;

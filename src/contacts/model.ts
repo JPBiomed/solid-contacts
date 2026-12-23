@@ -12,15 +12,21 @@
  * removes everything that is theirs.
  */
 import {
+  addTerm,
   buildThing,
   createThing,
   getBoolean,
   getDatetime,
+  getPropertyAll,
   getStringNoLocaleAll,
+  getTermAll,
   getThing,
   getThingAll,
   getUrl,
   getUrlAll,
+  removeAll,
+  removeStringNoLocale,
+  removeUrl,
   type SolidDataset,
   type Thing,
 } from "@inrupt/solid-client";
@@ -71,6 +77,8 @@ export interface Person {
   websites: string[];
   /** Normalized `https://www.linkedin.com/in/<slug>/`. */
   linkedin: string;
+  /** `@user:server`, or "". The CRM and chat apps match conversations on it. */
+  matrix: string;
   /** Google-style labels: "Friends", "Fix My MedTech". As typed, not lower-cased. */
   labels: string[];
   note: string;
@@ -91,7 +99,7 @@ export function emptyPerson(): Person {
   return {
     id: "", prefix: "", given: "", middle: "", family: "", suffix: "", nickname: "", name: "",
     company: "", title: "", department: "", emails: [], phones: [], addresses: [], birthday: "",
-    websites: [], linkedin: "", labels: [], note: "", starred: false, trashedAt: null,
+    websites: [], linkedin: "", matrix: "", labels: [], note: "", starred: false, trashedAt: null,
     source: "manual", externalIds: [],
   };
 }
@@ -155,7 +163,7 @@ export function matchesQuery(p: Person, query: string): boolean {
   const digits = (s: string) => s.replace(/\D/g, "");
   const text = fold(
     [
-      displayName(p), p.nickname, p.company, p.title, p.department, p.note, p.linkedin,
+      displayName(p), p.nickname, p.company, p.title, p.department, p.note, p.linkedin, p.matrix,
       ...p.emails.map((e) => e.value), ...p.labels, ...p.websites,
       ...p.addresses.map((a) => `${a.street} ${a.city} ${a.country}`),
     ].join(" ")
@@ -193,6 +201,18 @@ export function extractLinkedIn(text: string): string {
     if (url) return url;
   }
   return "";
+}
+
+/** `@user:server`, from that form, a matrix.to link or a `matrix:u/…` address; "" otherwise. */
+export function normalizeMatrixId(input: string): string {
+  let raw = input.trim();
+  try {
+    raw = decodeURIComponent(raw);
+  } catch {
+    // A stray % is not an escape: read it as typed.
+  }
+  const m = raw.match(/matrix\.to\/#\/(@[^/?]+)/i)?.[1] ?? raw.replace(/^matrix:u\/@?/i, "@");
+  return /^@[^\s:@]+:[^\s/?]+$/.test(m) ? m : "";
 }
 
 /** A web address with a scheme, or "" when it is not one. */
@@ -265,11 +285,47 @@ function withKind(url: string, kind: string) {
   return b;
 }
 
+/**
+ * What this app writes on a person. Anything else found there was put by
+ * another app and is kept: saves used to rebuild the whole record, which
+ * erased it with no error anywhere.
+ */
+const OWN_PREDICATES = [
+  ...["fn", "honorific-prefix", "given-name", "additional-name", "family-name", "honorific-suffix", "nickname",
+    "organization-name", "title", "organization-unit", "bday", "note", "category", "url",
+    "hasEmail", "hasTelephone", "hasAddress"].map(VCARD),
+  ...["created", "modified", "source", "isReplacedBy"].map(DCT),
+  ...["starred", "trashedAt", "matrixId"].map(SC),
+];
+
+/** A person's record with only what other apps added left on it. */
+export function foreignPart(was: Thing): Thing {
+  let t = was;
+  for (const p of OWN_PREDICATES) t = removeAll(t, p);
+  t = removeUrl(t, RDF_TYPE, PERSON_TYPE);
+  t = removeUrl(t, RDF_TYPE, SCHEMA("Person"));
+  // Shared predicates: only the values this app reads back are its own.
+  for (const u of getUrlAll(t, SCHEMA("sameAs"))) if (normalizeLinkedIn(u)) t = removeUrl(t, SCHEMA("sameAs"), u);
+  for (const x of getStringNoLocaleAll(t, SCHEMA("identifier"))) t = removeStringNoLocale(t, SCHEMA("identifier"), x);
+  return t;
+}
+
+/** `into` with everything other apps put on `from`. */
+export function addForeign(into: Thing, from: Thing): Thing {
+  const rest = foreignPart(from);
+  for (const p of getPropertyAll(rest)) {
+    const has = getTermAll(into, p);
+    for (const term of getTermAll(rest, p)) if (!has.some((h) => h.equals(term))) into = addTerm(into, p, term);
+  }
+  return into;
+}
+
 /** Every Thing that makes up one person: theirs, and their emails, phones and addresses. */
-export function personToThings(p: Person, now = new Date()): Thing[] {
+/** `was`: the record there now, whose other-app data is kept. */
+export function personToThings(p: Person, now = new Date(), was: Thing | null = null): Thing[] {
   const id = p.id;
   const parts: Thing[] = [];
-  let b = buildThing(createThing({ url: id }))
+  let b = buildThing(was ? foreignPart(was) : createThing({ url: id }))
     .addUrl(RDF_TYPE, PERSON_TYPE)
     .addUrl(RDF_TYPE, SCHEMA("Person"))
     .addStringNoLocale(VCARD("fn"), composeName(p) || p.name.trim() || displayName(p))
@@ -293,6 +349,7 @@ export function personToThings(p: Person, now = new Date()): Thing[] {
   for (const l of p.labels) lit(VCARD("category"), l);
   for (const w of p.websites) b = b.addUrl(VCARD("url"), w);
   if (p.linkedin) b = b.addUrl(SCHEMA("sameAs"), p.linkedin);
+  lit(SC("matrixId"), p.matrix);
   for (const x of p.externalIds) lit(SCHEMA("identifier"), x);
   if (p.starred) b = b.addBoolean(SC("starred"), true);
   if (p.trashedAt) b = b.addDatetime(SC("trashedAt"), p.trashedAt);
@@ -379,6 +436,7 @@ export function thingToPerson(ds: SolidDataset, t: Thing): Person | null {
     birthday: str(t, VCARD("bday")),
     websites: getUrlAll(t, VCARD("url")),
     linkedin: sameAs.map(normalizeLinkedIn).find(Boolean) ?? "",
+    matrix: str(t, SC("matrixId")),
     labels: getStringNoLocaleAll(t, VCARD("category")),
     note: str(t, VCARD("note")),
     starred: getBoolean(t, SC("starred")) ?? false,
