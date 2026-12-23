@@ -17,8 +17,15 @@ what no standard vocabulary says; only ever added, never renamed).
 A person is `people.ttl#<id>`, typed `vcard:Individual` and `schema:Person`.
 Each email, phone and address is a Thing of its own at `#<id>-e0`, `-t0`,
 `-a0`…, as vCard in RDF and SolidOS Contacts write them, so other Solid apps
-read these people as they are. Saving a person replaces all of `#<id>` and
-`#<id>-*`.
+read these people as they are.
+
+Saving a person only replaces the fields in the table below. Anything another
+app added stays, on the person and on each email, phone or address, which
+keeps its Thing as long as its value does not change. So the numbers can have
+gaps, and an email Thing another app made keeps that app's address. Merging
+two people moves other apps' fields to the card that is kept. Deleting a
+person for good deletes all of `#<id>` and `#<id>-*`, other apps' fields
+included.
 
 | Field | Predicate | Notes |
 |---|---|---|
