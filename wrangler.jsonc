@@ -1,8 +1,11 @@
-// Cloudflare Workers static-assets deploy: `npm run build`, then `npx wrangler deploy`.
+// Cloudflare Workers static-assets deploy: `npx wrangler deploy` (it runs `npm run build` first).
 // Only the built files are served; there is no Worker code.
 {
   "name": "solid-contacts",
   "compatibility_date": "2026-11-01",
+  // Wrangler runs the build itself. Without this, a deploy whose build command is not set
+  // (Cloudflare's own builds) stops because ./dist does not exist.
+  "build": { "command": "npm run build" },
   "assets": {
     "directory": "./dist",
     // Hash routes need nothing, but /share-target (the Android share menu) must load index.html.
