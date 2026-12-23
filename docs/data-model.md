@@ -17,9 +17,15 @@ what no standard vocabulary says; only ever added, never renamed).
 A person is `people.ttl#<id>`, typed `vcard:Individual` and `schema:Person`.
 Each email, phone and address is a Thing of its own at `#<id>-e0`, `-t0`,
 `-a0`…, as vCard in RDF and SolidOS Contacts write them, so other Solid apps
-read these people as they are. Saving a person replaces the values listed
-below and all of `#<id>-e*`, `-t*` and `-a*`. Anything else on `#<id>` was put
-there by another app and is kept.
+read these people as they are.
+
+Saving a person only replaces the fields in the table below. Anything another
+app added stays, on the person and on each email, phone or address, which
+keeps its Thing as long as its value does not change. So the numbers can have
+gaps, and an email Thing another app made keeps that app's address. Merging
+two people moves other apps' fields to the card that is kept. Deleting a
+person for good deletes all of `#<id>` and `#<id>-*`, other apps' fields
+included.
 
 | Field | Predicate | Notes |
 |---|---|---|
@@ -47,9 +53,8 @@ Every person carries `dct:created` and `dct:modified`.
 ## Merged people
 
 An address stays valid after a merge: other apps link to it. Whoever was merged
-away keeps `people.ttl#<old id>` with only `dct:isReplacedBy` → the person kept
-(plus what other apps had put on them, which is also copied to the person
-kept). It has no `vcard:Individual` type, so it is not listed as a person.
+away keeps `people.ttl#<old id>` with only `dct:isReplacedBy` → the person kept,
+who takes over what other apps had put on them. It has no `vcard:Individual` type, so it is not listed as a person.
 **Apps reading people must follow `dct:isReplacedBy`.** There is only ever one
 step: a later merge repoints earlier ones. The pointer goes when the person it
 leads to is deleted for good.

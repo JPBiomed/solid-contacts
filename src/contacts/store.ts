@@ -11,6 +11,7 @@
  * - Screens read through `readTurtle` (ETag revalidation, ADR 007).
  * - Writes never start from what a screen showed: each reads the document
  *   fresh, changes only the people concerned, and saves the difference.
+ *   Within a person, only this app's own fields change (`putPerson`).
  */
 import {
   addUrl,
@@ -23,7 +24,6 @@ import {
   getThing,
   getThingAll,
   getUrl,
-  removeAll,
   removeThing,
   saveSolidDatasetAt,
   setThing,
@@ -32,7 +32,7 @@ import {
 } from "@inrupt/solid-client";
 import { authFetch } from "../lib/auth";
 import { readTurtle } from "../lib/read";
-import { addForeign, belongsTo, datasetToPeople, foreignPart, newId, personToThings, type Person } from "./model";
+import { belongsTo, carryOver, datasetToPeople, newId, putPerson, storedThings, type Person } from "./model";
 import { DCT, SC } from "./vocab";
 
 export type Doc = "people" | "settings";
@@ -128,20 +128,6 @@ export class ContactsStore {
     return `${this.docUrl("people")}#${newId()}`;
   }
 
-  /**
-   * Puts people in place of what the document has under their ids. The parts
-   * already there are looked up once for all of them, not once per person: a
-   * first import is thousands of people.
-   */
-  private static put(ds: SolidDataset, people: Person[]): SolidDataset {
-    const ids = new Set(people.map((p) => p.id));
-    const parts = getThingAll(ds).filter((t) => ids.has(t.url.replace(/-[eta]\d+$/, "")) && !ids.has(t.url));
-    for (const t of parts) ds = removeThing(ds, t);
-    const now = new Date();
-    for (const p of people) for (const t of personToThings(p, now, getThing(ds, p.id))) ds = setThing(ds, t);
-    return ds;
-  }
-
   /** Saves one person; a person without an id gets one. Returns them as saved. */
   async save(p: Person): Promise<Person> {
     const [saved] = await this.saveMany([p]);
@@ -156,7 +142,7 @@ export class ContactsStore {
     const saved = people.map((p) => ({ ...p, id: p.id || this.newPersonId() }));
     for (let i = 0; i < saved.length; i += chunk) {
       let ds = await this.readFresh("people");
-      ds = ContactsStore.put(ds, saved.slice(i, i + chunk));
+      for (const p of saved.slice(i, i + chunk)) ds = putPerson(ds, p);
       await this.write("people", ds);
       onProgress?.(Math.min(i + chunk, saved.length));
     }
@@ -164,35 +150,51 @@ export class ContactsStore {
   }
 
   /**
-   * Saves merged people. Whoever was merged away keeps their address as a
-   * pointer to the one kept: deals and conversations in other apps link to it,
-   * and deleting it broke those links. One write, so a merge never half-happens.
+   * Saves each `kept` person and removes the ones merged into them, whose
+   * fields from other apps move to `kept`. Their address stays, as a pointer to
+   * `kept`: deals and conversations in other apps link to it. Returns the undo, which puts back
+   * the stored records themselves: saving the people again would leave the
+   * other apps' fields on the wrong card.
    */
-  async mergeMany(merges: { kept: Person; removed: string[] }[]): Promise<void> {
-    let ds = await this.readFresh("people");
-    for (const { kept, removed } of merges) {
-      const gone = removed.map((id) => getThing(ds, id)).filter((t): t is Thing => !!t);
-      ds = ContactsStore.put(ds, [kept]);
-      let k = getThing(ds, kept.id)!;
-      for (const t of gone) k = addForeign(k, t);
-      ds = setThing(ds, k);
-      for (const t of getThingAll(ds)) {
-        if (removed.some((id) => belongsTo(t.url, id))) ds = removeThing(ds, t);
-        // Someone merged into them earlier now leads straight to the one kept.
-        else if (removed.includes(getUrl(t, DCT("isReplacedBy")) ?? "")) ds = setThing(ds, addUrl(removeAll(t, DCT("isReplacedBy")), DCT("isReplacedBy"), kept.id));
+  async merge(groups: { kept: Person; removed: string[] }[], chunk = 100): Promise<() => Promise<void>> {
+    const before: { ids: string[]; things: Thing[] }[] = [];
+    for (let i = 0; i < groups.length; i += chunk) {
+      let ds = await this.readFresh("people");
+      const part = groups.slice(i, i + chunk);
+      const keptBy = new Map(part.flatMap((g) => g.removed.map((id) => [id, g.kept.id] as const)));
+      // Someone merged into them earlier: led straight to the one kept from now on.
+      const earlier = [...movedPeople(ds)].filter(([, to]) => keptBy.has(to));
+      const ids = [...part.flatMap((g) => [g.kept.id, ...g.removed]), ...earlier.map(([from]) => from)];
+      before.push({ ids, things: ids.flatMap((id) => storedThings(ds, id)) });
+      for (const g of part) {
+        ds = putPerson(ds, g.kept);
+        for (const id of g.removed) ds = carryOver(ds, id, g.kept.id);
       }
-      // Their other-app data stays on the pointer too, so undoing a merge brings it back.
-      for (const t of gone) ds = setThing(ds, addUrl(foreignPart(t), DCT("isReplacedBy"), kept.id));
+      const pointers = new Map([...keptBy, ...earlier.map(([from, to]) => [from, keptBy.get(to)!] as const)]);
+      ds = ContactsStore.without(ds, [...pointers.keys()]);
+      for (const [from, to] of pointers) ds = setThing(ds, addUrl(createThing({ url: from }), DCT("isReplacedBy"), to));
+      await this.write("people", ds);
     }
-    await this.write("people", ds);
+    return async () => {
+      for (const { ids, things } of before) {
+        let ds = ContactsStore.without(await this.readFresh("people"), ids);
+        for (const t of things) ds = setThing(ds, t);
+        await this.write("people", ds);
+      }
+    };
   }
 
-  /** Removes people for good (emptying the trash). */
+  private static without(ds: SolidDataset, ids: string[]): SolidDataset {
+    for (const t of getThingAll(ds)) if (ids.some((id) => belongsTo(t.url, id))) ds = removeThing(ds, t);
+    return ds;
+  }
+
+  /** Removes people for good (emptying the trash), and the pointers that led to them. */
   async removeMany(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
-    let ds = await this.readFresh("people");
-    for (const t of getThingAll(ds)) if (ids.some((id) => belongsTo(t.url, id) || getUrl(t, DCT("isReplacedBy")) === id)) ds = removeThing(ds, t);
-    await this.write("people", ds);
+    const ds = await this.readFresh("people");
+    const pointers = [...movedPeople(ds)].filter(([, to]) => ids.includes(to)).map(([from]) => from);
+    await this.write("people", ContactsStore.without(ds, [...ids, ...pointers]));
   }
 
   async saveSettings(settings: Settings): Promise<void> {
