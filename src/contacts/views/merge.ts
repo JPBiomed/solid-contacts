@@ -21,13 +21,11 @@ export function mergeGroup(group: Person[]): { kept: Person; removed: string[] }
 
 async function apply(ctx: Ctx, groups: Person[][]): Promise<void> {
   const results = groups.map(mergeGroup);
-  await ctx.store.saveMany(results.map((r) => r.kept));
-  await ctx.store.removeMany(results.flatMap((r) => r.removed));
-  const before = groups.flat();
+  const undo = await ctx.store.merge(results);
   toast(groups.length === 1 ? `Merged into ${displayName(results[0].kept)}.` : `Merged ${groups.length} groups.`, {
     undo: () =>
       void (async () => {
-        await ctx.store.saveMany(before);
+        await undo();
         await ctx.refresh();
       })(),
   });
