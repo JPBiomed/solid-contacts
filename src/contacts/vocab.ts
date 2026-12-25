@@ -18,3 +18,6 @@ export const DCT = ns("http://purl.org/dc/terms/");
 
 /** Not dereferenceable yet; IRIs are only compared. */
 export const SC = ns("https://w3id.org/solid-contacts/vocab#");
+
+/** The shared standard people are written in (mapsofmaking_ontology, `standards/person/1`). */
+export const PERSON_STANDARD = "https://mapsofmaking.org/ns/standards/person/1";
