@@ -9,8 +9,9 @@
  * Loaded sources live in this module, not in the screen, so a re-render or a
  * save never drops an account you just signed in to.
  */
-import { getSolidDataset, getStringNoLocale, getStringNoLocaleAll, getThingAll, getUrlAll } from "@inrupt/solid-client";
+import { getStringNoLocale, getStringNoLocaleAll, getThingAll, getUrlAll } from "@inrupt/solid-client";
 import { authFetch } from "../../lib/auth";
+import { getDataset } from "../../lib/dataset";
 import { GOOGLE_CLIENT_ID } from "../../config";
 import { displayName, emptyPerson, normalizeMatrixId } from "../model";
 import { TO_CONNECT } from "../capture";
@@ -126,7 +127,7 @@ async function addCrm(ctx: Ctx): Promise<void> {
   const base = new URL("crm/", ctx.podUrl).href;
   const read = async (doc: string) => {
     try {
-      return await getSolidDataset(`${base}${doc}.ttl`, { fetch: authFetch });
+      return await getDataset(`${base}${doc}.ttl`, { fetch: authFetch });
     } catch {
       return null;
     }
@@ -139,6 +140,8 @@ async function addCrm(ctx: Ctx): Promise<void> {
   const orgName = new Map((orgs ? getThingAll(orgs) : []).map((t) => [t.url, getStringNoLocale(t, "http://www.w3.org/2006/vcard/ns#fn") ?? ""]));
   const people = getThingAll(contacts)
     .filter((t) => getUrlAll(t, RDF_TYPE).includes("http://www.w3.org/2006/vcard/ns#Individual"))
+    // The CRM already shows these from Contacts: importing them would ask about people who are here.
+    .filter((t) => getUrlAll(t, `${CRM_VOCAB}person`).length === 0)
     .map((t) => {
       const p = thingToPerson(contacts, t) ?? emptyPerson();
       return finish({

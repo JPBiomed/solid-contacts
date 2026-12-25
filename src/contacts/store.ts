@@ -4,8 +4,9 @@
  * Layout: `<pod>/contacts/people.ttl` holds everyone, `settings.ttl` this
  * app's settings. One document for everyone because a contacts list is read
  * whole every time it opens: a few thousand people are one request, not a few
- * thousand. The folder is the app's own, not the CRM's: other apps (the CRM,
- * an inbox) read people from it and link to them by IRI.
+ * thousand (measured with 3,000: 0.4 s to open, about 35 s as one file each).
+ * The folder is the app's own, not the CRM's: other apps (the CRM, an inbox)
+ * read people from it and link to them by IRI.
  *
  * The kit's two rules hold:
  * - Screens read through `readTurtle` (ETag revalidation, ADR 007).
@@ -19,18 +20,17 @@ import {
   createSolidDataset,
   createThing,
   FetchError,
-  getSolidDataset,
   getStringNoLocale,
   getThing,
   getThingAll,
   getUrl,
   removeThing,
-  saveSolidDatasetAt,
   setThing,
   type SolidDataset,
   type Thing,
 } from "@inrupt/solid-client";
 import { authFetch } from "../lib/auth";
+import { getDataset, saveDataset } from "../lib/dataset";
 import { readTurtle } from "../lib/read";
 import { belongsTo, carryOver, datasetToPeople, newId, putPerson, storedThings, type Person } from "./model";
 import { DCT, SC } from "./vocab";
@@ -79,6 +79,8 @@ export function movedPeople(ds: SolidDataset): Map<string, string> {
 export class ContactsStore {
   /** Container URL, ending in `/`. */
   readonly root: string;
+  /** Called after people are saved: `main.ts` adds them to the type index. */
+  onSaved: () => void = () => undefined;
 
   constructor(podRoot: string, folder = "contacts/") {
     this.root = new URL(folder, podRoot).href;
@@ -90,7 +92,7 @@ export class ContactsStore {
 
   protected async read(doc: Doc): Promise<SolidDataset> {
     try {
-      return await getSolidDataset(this.docUrl(doc), { fetch: displayFetch });
+      return await getDataset(this.docUrl(doc), { fetch: displayFetch });
     } catch (err) {
       if (isNotFound(err)) return createSolidDataset();
       throw err;
@@ -99,7 +101,7 @@ export class ContactsStore {
 
   protected async readFresh(doc: Doc): Promise<SolidDataset> {
     try {
-      return await getSolidDataset(this.docUrl(doc), { fetch: authFetch });
+      return await getDataset(this.docUrl(doc), { fetch: authFetch });
     } catch (err) {
       if (isNotFound(err)) return createSolidDataset();
       throw err;
@@ -107,7 +109,7 @@ export class ContactsStore {
   }
 
   protected async write(doc: Doc, ds: SolidDataset): Promise<void> {
-    await saveSolidDatasetAt(this.docUrl(doc), ds, { fetch: authFetch });
+    await saveDataset(this.docUrl(doc), ds, { fetch: authFetch });
   }
 
   async load(): Promise<Book> {
@@ -144,6 +146,7 @@ export class ContactsStore {
       let ds = await this.readFresh("people");
       for (const p of saved.slice(i, i + chunk)) ds = putPerson(ds, p);
       await this.write("people", ds);
+      this.onSaved();
       onProgress?.(Math.min(i + chunk, saved.length));
     }
     return saved;

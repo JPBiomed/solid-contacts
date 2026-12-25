@@ -19,6 +19,9 @@ import { focusView, trackInputModality } from "./ui/a11y";
 import { renderError, renderPending } from "./ui/patterns";
 import { renderThemeButton, wireThemeButton } from "./ui/theme";
 import "./styles/contacts.css";
+import { registerAfterSave } from "./lib/typeIndex";
+import { PERSON_TYPE } from "./contacts/model";
+import { PERSON_STANDARD } from "./contacts/vocab";
 import { ContactsStore, DemoStore } from "./contacts/store";
 import { parseHash, resolve, type Ctx } from "./contacts/routes";
 import { seedDemo } from "./contacts/demo";
@@ -107,7 +110,13 @@ async function main(): Promise<void> {
 
   try {
     const podUrl = await getPrimaryPodUrl(webId);
-    await startApp(new ContactsStore(podUrl), webId, podUrl);
+    const store = new ContactsStore(podUrl);
+    store.onSaved = registerAfterSave(webId, podUrl, {
+      forClass: PERSON_TYPE,
+      standard: PERSON_STANDARD,
+      location: store.docUrl("people"),
+    });
+    await startApp(store, webId, podUrl);
   } catch (err) {
     renderErrorView(webId, err);
   }

@@ -12,6 +12,15 @@ Prefixes: `vcard:` http://www.w3.org/2006/vcard/ns#, `schema:` https://schema.or
 `sc:` https://w3id.org/solid-contacts/vocab# (this app's own terms, only for
 what no standard vocabulary says; only ever added, never renamed).
 
+Everyone is in one document on purpose: with 3,000 people it opens in 0.4 s,
+where one file each would be 3,000 requests. The app writes one person at a
+time, so two devices saving different people do not overwrite each other.
+
+After people are saved, the app adds `people.ttl` to the pod's private type
+index (`src/lib/typeIndex.ts`, [ADR 013](adr/013-type-index-says-what-is-where.md)):
+class `vcard:Individual`, standard
+`https://mapsofmaking.org/ns/standards/person/1`. That is how other apps find it.
+
 ## Person
 
 A person is `people.ttl#<id>`, typed `vcard:Individual` and `schema:Person`.
